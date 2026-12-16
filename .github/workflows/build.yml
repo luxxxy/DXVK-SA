@@ -1,57 +1,50 @@
 name: DXVK SA x86
 on: [push, workflow_dispatch]
+permissions:
+  contents: read
 jobs:
   build:
-    strategy:
-      fail-fast: false
-      matrix:
-        variant: [baseline, upload4m]
     runs-on: ubuntu-22.04
     steps:
-      - name: Fetch upstream
-        run: git clone --recursive --depth 1 --branch v1.10.3 https://github.com/doitsujin/dxvk.git source
-      - name: Apply SA optimizations
-        env:
-          SA_VARIANT: ${{ matrix.variant }}
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Fetch and patch DXVK 1.10.3
         run: |
-          cd source
-          python3 - <<'PY'
-          from pathlib import Path
-          p = Path('src/d3d9/d3d9_device.cpp')
-          s = p.read_text()
-          def replace(a,b):
-              global s
-              assert s.count(a)==1, a
-              s=s.replace(a,b)
-          replace('#include <cfloat>', '#include <cfloat>\n#include <cstring>')
-          replace('    m_state.material = *pMaterial;', '    if (std::memcmp(&m_state.material, pMaterial, sizeof(*pMaterial)) == 0)\n      return D3D_OK;\n\n    m_state.material = *pMaterial;')
-          replace('    m_state.lights[Index] = *pLight;', '    if (m_state.lights[Index] && std::memcmp(&m_state.lights[Index].value(), pLight, sizeof(*pLight)) == 0)\n      return D3D_OK;\n\n    m_state.lights[Index] = *pLight;')
-          replace('    m_state.transforms[idx] = ConvertMatrix(pMatrix);', '    const auto matrix = ConvertMatrix(pMatrix);\n    if (std::memcmp(&m_state.transforms[idx], &matrix, sizeof(matrix)) == 0)\n      return D3D_OK;\n\n    m_state.transforms[idx] = matrix;')
-          replace('    D3D9VertexDecl* decl = nullptr;\n\n    auto iter = m_fvfTable.find(FVF);', '    if (!ShouldRecord() && m_state.vertexDecl.ptr() != nullptr && m_state.vertexDecl->GetFVF() == FVF)\n      return D3D_OK;\n\n    D3D9VertexDecl* decl = nullptr;\n\n    auto iter = m_fvfTable.find(FVF);')
-          replace('    return this->SetVertexDeclaration(decl);', '    if (!ShouldRecord() && decl == m_state.vertexDecl.ptr())\n      return D3D_OK;\n\n    return this->SetVertexDeclaration(decl);')
-          import os
-          variant = os.environ['SA_VARIANT']
-          if variant == 'upload4m':
-              replace('constexpr VkDeviceSize DefaultSize = 1 << 20;', 'constexpr VkDeviceSize DefaultSize = UpBuffer ? (4 << 20) : (1 << 20);')
-          p.write_text(s)
-          v = Path('version.h.in')
-          v.write_text(v.read_text().replace('@VCS_TAG@', '1.10.3-SA-0.4-' + variant))
-          PY
+          git clone --recursive --depth 1 --branch v1.10.3 https://github.com/doitsujin/dxvk.git source
+          test "$(git -C source rev-parse HEAD)" = e4fd5e9e8d335e8a2c0814829207cbd421f7e40e
+          git -C source apply --check ../patches/sa-0.5.patch
+          git -C source apply ../patches/sa-0.5.patch
+      - name: Test transform cache and timing windows
+        run: |
+          g++ -std=c++17 -O3 -msse3 -include cstdint -Isource/src tests/sa.cpp source/src/util/util_matrix.cpp -o test-sa
+          ./test-sa
       - name: Install build tools
         run: |
           sudo apt-get update
           sudo apt-get install -y g++-mingw-w64-i686-posix binutils-mingw-w64-i686 meson ninja-build glslang-tools
           sudo update-alternatives --set i686-w64-mingw32-g++ /usr/bin/i686-w64-mingw32-g++-posix
           sudo update-alternatives --set i686-w64-mingw32-gcc /usr/bin/i686-w64-mingw32-gcc-posix
-      - name: Compile
+      - name: Compile and verify D3D9
         run: |
           cd source
           meson setup build --cross-file build-win32.txt --buildtype release -Denable_tests=false
           ninja -C build -j 2 src/d3d9/d3d9.dll
-          file build/src/d3d9/d3d9.dll | grep 'PE32 executable'
-          i686-w64-mingw32-objdump -p build/src/d3d9/d3d9.dll | grep Direct3DCreate9
+          dll=build/src/d3d9/d3d9.dll
+          file "$dll" | grep 'PE32 executable'
+          i686-w64-mingw32-objdump -p "$dll" > exports.txt
+          grep -E ' Direct3DCreate9$' exports.txt
+          grep -E ' Direct3DCreate9Ex$' exports.txt
+          strings "$dll" > strings.txt
+          grep -F '1.10.3-SA-0.5-cache' strings.txt
+          grep -F 'Inverses saved' strings.txt
+          mkdir ../package
+          cp "$dll" LICENSE ../package/
+          cp ../README.md ../package/
+          cd ../package
+          sha256sum d3d9.dll > SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: dxvk-sa-0.4-${{ matrix.variant }}-win32
-          path: source/build/src/d3d9/d3d9.dll
+          name: dxvk-sa-0.5-cache-win32
+          path: package/
           if-no-files-found: error

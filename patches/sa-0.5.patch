@@ -1,0 +1,430 @@
+diff --git a/src/d3d9/d3d9_device.cpp b/src/d3d9/d3d9_device.cpp
+index 734a7a0..70d24e6 100644
+--- a/src/d3d9/d3d9_device.cpp
++++ b/src/d3d9/d3d9_device.cpp
+@@ -26,6 +26,7 @@
+ 
+ #include <algorithm>
+ #include <cfloat>
++#include <cstring>
+ #ifdef MSC_VER
+ #pragma fenv_access (on)
+ #endif
+@@ -1644,6 +1645,9 @@ namespace dxvk {
+     if (unlikely(ShouldRecord()))
+       return m_recorder->SetMaterial(pMaterial);
+ 
++    if (std::memcmp(&m_state.material, pMaterial, sizeof(*pMaterial)) == 0)
++      return D3D_OK;
++
+     m_state.material = *pMaterial;
+     m_flags.set(D3D9DeviceFlag::DirtyFFVertexData);
+ 
+@@ -1677,6 +1681,9 @@ namespace dxvk {
+     if (Index >= m_state.lights.size())
+       m_state.lights.resize(Index + 1);
+ 
++    if (m_state.lights[Index] && std::memcmp(&m_state.lights[Index].value(), pLight, sizeof(*pLight)) == 0)
++      return D3D_OK;
++
+     m_state.lights[Index] = *pLight;
+ 
+     if (m_state.IsLightEnabled(Index))
+@@ -2767,6 +2774,9 @@ namespace dxvk {
+     if (FVF == 0)
+       return D3D_OK;
+ 
++    if (!ShouldRecord() && m_state.vertexDecl.ptr() != nullptr && m_state.vertexDecl->GetFVF() == FVF)
++      return D3D_OK;
++
+     D3D9VertexDecl* decl = nullptr;
+ 
+     auto iter = m_fvfTable.find(FVF);
+@@ -2778,6 +2788,9 @@ namespace dxvk {
+     else
+       decl = iter->second.ptr();
+ 
++    if (!ShouldRecord() && decl == m_state.vertexDecl.ptr())
++      return D3D_OK;
++
+     return this->SetVertexDeclaration(decl);
+   }
+ 
+@@ -3799,7 +3812,11 @@ namespace dxvk {
+     if (unlikely(ShouldRecord()))
+       return m_recorder->SetStateTransform(idx, pMatrix);
+ 
+-    m_state.transforms[idx] = ConvertMatrix(pMatrix);
++    const auto matrix = ConvertMatrix(pMatrix);
++    if (std::memcmp(&m_state.transforms[idx], &matrix, sizeof(matrix)) == 0)
++      return D3D_OK;
++
++    m_state.transforms[idx] = matrix;
+ 
+     m_flags.set(D3D9DeviceFlag::DirtyFFVertexData);
+ 
+@@ -6693,13 +6710,13 @@ namespace dxvk {
+         ctx->invalidateBuffer(cBuffer, cSlice);
+       });
+ 
+-      auto WorldView    = m_state.transforms[GetTransformIndex(D3DTS_VIEW)] * m_state.transforms[GetTransformIndex(D3DTS_WORLD)];
+-      auto NormalMatrix = inverse(WorldView);
++      m_saCache.update(m_state.transforms[GetTransformIndex(D3DTS_VIEW)],
++                       m_state.transforms[GetTransformIndex(D3DTS_WORLD)]);
+ 
+       D3D9FixedFunctionVS* data = reinterpret_cast<D3D9FixedFunctionVS*>(slice.mapPtr);
+-      data->WorldView    = WorldView;
+-      data->NormalMatrix = NormalMatrix;
+-      data->InverseView  = transpose(inverse(m_state.transforms[GetTransformIndex(D3DTS_VIEW)]));
++      data->WorldView    = m_saCache.worldView();
++      data->NormalMatrix = m_saCache.normal();
++      data->InverseView  = m_saCache.inverseView();
+       data->Projection   = m_state.transforms[GetTransformIndex(D3DTS_PROJECTION)];
+ 
+       for (uint32_t i = 0; i < data->TexcoordMatrices.size(); i++)
+@@ -6715,7 +6732,7 @@ namespace dxvk {
+         if (idx == UINT32_MAX)
+           continue;
+ 
+-        data->Lights[lightIdx++] = D3D9Light(m_state.lights[idx].value(), m_state.transforms[GetTransformIndex(D3DTS_VIEW)]);
++        data->Lights[lightIdx++] = m_saCache.light(i, m_state.lights[idx].value());
+       }
+ 
+       data->Material = m_state.material;
+diff --git a/src/d3d9/d3d9_device.h b/src/d3d9/d3d9_device.h
+index cec4829..ae1570a 100644
+--- a/src/d3d9/d3d9_device.h
++++ b/src/d3d9/d3d9_device.h
+@@ -11,6 +11,7 @@
+ #include "d3d9_constant_set.h"
+ 
+ #include "d3d9_state.h"
++#include "d3d9_sa_cache.h"
+ 
+ #include "d3d9_options.h"
+ 
+@@ -1259,6 +1260,7 @@ namespace dxvk {
+ 	D3D9UserDefinedAnnotation*      m_annotation = nullptr;
+ 
+     D3D9ViewportInfo                m_viewportInfo;
++    D3D9SaCache<D3DLIGHT9, D3D9Light, caps::MaxEnabledLights> m_saCache;
+ 
+     DxvkCsChunkPool                 m_csChunkPool;
+     dxvk::high_resolution_clock::time_point m_lastFlush
+diff --git a/src/d3d9/d3d9_sa_cache.h b/src/d3d9/d3d9_sa_cache.h
+new file mode 100644
+index 0000000..75d0beb
+--- /dev/null
++++ b/src/d3d9/d3d9_sa_cache.h
+@@ -0,0 +1,72 @@
++#pragma once
++
++#include <array>
++#include <cstdint>
++#include <cstring>
++#include <optional>
++#include <type_traits>
++
++#include "../util/util_matrix.h"
++
++namespace dxvk {
++
++  // SA 0.5. Cache only CPU results, never a mapped GPU slice. Compare the
++  // actual inputs so that state block playback and MultiplyTransform work
++  // without a second set of dirty bits. The cache belongs to one device.
++  template<typename InputLight, typename ViewLight, uint32_t LightCount>
++  class D3D9SaCache {
++    static_assert(std::is_trivially_copyable<InputLight>::value);
++    static_assert(std::is_trivially_copyable<Matrix4>::value);
++
++    struct LightSlot {
++      InputLight input = {};
++      std::optional<ViewLight> result;
++    };
++
++  public:
++    void update(const Matrix4& view, const Matrix4& world) {
++      bool newView = !m_valid || std::memcmp(&m_view, &view, sizeof(view)) != 0;
++      if (newView) {
++        m_view = view;
++        m_inverseView = transpose(inverse(view));
++        for (auto& slot : m_lights)
++          slot.result.reset();
++      } else {
++        ++m_saved;
++      }
++
++      if (newView || std::memcmp(&m_world, &world, sizeof(world)) != 0) {
++        m_world = world;
++        m_worldView = view * world;
++        m_normal = inverse(m_worldView);
++      } else {
++        ++m_saved;
++      }
++      m_valid = true;
++      m_total += 2;
++    }
++
++    const ViewLight& light(uint32_t slotId, const InputLight& light) {
++      auto& slot = m_lights[slotId];
++      if (!slot.result || std::memcmp(&slot.input, &light, sizeof(light)) != 0) {
++        slot.input = light;
++        slot.result.emplace(light, m_view);
++      }
++      return *slot.result;
++    }
++
++    const Matrix4& worldView() const { return m_worldView; }
++    const Matrix4& normal() const { return m_normal; }
++    const Matrix4& inverseView() const { return m_inverseView; }
++    uint32_t saved() const { return m_saved; }
++    uint32_t total() const { return m_total; }
++
++  private:
++    Matrix4 m_view, m_world, m_worldView, m_normal, m_inverseView;
++    std::array<LightSlot, LightCount> m_lights;
++    uint32_t m_saved = 0;
++    uint32_t m_total = 0;
++    bool m_valid = false;
++  };
++
++}
+diff --git a/src/d3d9/d3d9_sa_timing.h b/src/d3d9/d3d9_sa_timing.h
+new file mode 100644
+index 0000000..bf3d853
+--- /dev/null
++++ b/src/d3d9/d3d9_sa_timing.h
+@@ -0,0 +1,91 @@
++#pragma once
++
++#include <algorithm>
++#include <array>
++#include <cstdint>
++
++namespace dxvk {
++
++  // SA 0.5. All times are in microseconds. Sample device counters twice
++  // per second, on the Present thread. No GPU queries, fences or log I/O.
++  struct D3D9SaCounters {
++    uint64_t idle, cs, gpu, draws, pipes;
++    uint32_t saved, total;
++  };
++
++  struct D3D9SaReport {
++    uint64_t elapsed = 0, present = 0, worst = 0, slow = 0, frames = 0;
++    uint64_t busy = 0, cs = 0, gpu = 0, draws = 0, pipes = 0;
++    uint32_t saved = 0, total = 0;
++  };
++
++  class D3D9SaHistory {
++    struct Bucket {
++      uint64_t start, present, worst, slow, frames;
++      D3D9SaCounters counters;
++    };
++
++  public:
++    template<typename ReadCounters>
++    bool record(uint64_t now, uint64_t present, ReadCounters read) {
++      if (!m_last || now <= m_last || now - m_last > 2'000'000) {
++        m_first = 0;
++        m_count = 1;
++        m_last = now;
++        m_history[0] = {now, 0, 0, 0, 0, read()};
++        m_report = {};
++        return true;
++      }
++
++      const auto interval = now - m_last;
++      m_last = now;
++      auto& current = m_history[(m_first + m_count - 1) % Slots];
++      current.present += present;
++      current.worst = std::max(current.worst, interval);
++      current.slow += interval > 100'000;
++      current.frames++;
++      if (now - current.start < 500'000)
++        return false;
++
++      const auto& oldest = m_history[m_first];
++      const auto& previous = oldest.counters;
++      const auto latest = read();
++      auto& r = m_report;
++      r = {};
++      r.elapsed = now - oldest.start;
++      for (uint32_t i = 0; i < m_count; ++i) {
++        const auto& b = m_history[(m_first + i) % Slots];
++        r.present += b.present;
++        r.worst = std::max(r.worst, b.worst);
++        r.slow += b.slow;
++        r.frames += b.frames;
++      }
++      // Same queue-idle estimate as DXVK's gpuload. An idle interval
++      // ending in this window can have started before it.
++      r.busy = r.elapsed - std::min(r.elapsed, latest.idle - previous.idle);
++      r.cs = latest.cs - previous.cs;
++      r.gpu = latest.gpu - previous.gpu;
++      r.draws = latest.draws - previous.draws;
++      r.pipes = latest.pipes - previous.pipes;
++      r.saved = latest.saved - previous.saved;
++      r.total = latest.total - previous.total;
++      if (m_count == Slots) {
++        m_first = (m_first + 1) % Slots;
++        --m_count;
++      }
++      m_history[(m_first + m_count) % Slots] = {now, 0, 0, 0, 0, latest};
++      ++m_count;
++      return true;
++    }
++
++    const D3D9SaReport& report() const { return m_report; }
++
++  private:
++    static constexpr uint32_t Slots = 10;
++    std::array<Bucket, Slots> m_history = {};
++    uint32_t m_first = 0, m_count = 0;
++    uint64_t m_last = 0;
++    D3D9SaReport m_report;
++  };
++
++}
+diff --git a/src/d3d9/d3d9_swapchain.cpp b/src/d3d9/d3d9_swapchain.cpp
+index 306a79b..d43e7f8 100644
+--- a/src/d3d9/d3d9_swapchain.cpp
++++ b/src/d3d9/d3d9_swapchain.cpp
+@@ -6,6 +6,28 @@
+ 
+ namespace dxvk {
+ 
++  // Timing and rendering run on the calling thread. The CS thread only
++  // calls the inherited, empty HudItem::update.
++  class D3D9SaHud final : public hud::HudItem {
++  public:
++    D3D9SaHud(const std::array<std::string, 4>* lines, bool* enabled)
++    : m_lines(lines) { *enabled = true; }
++
++    hud::HudPos render(hud::HudRenderer& renderer, hud::HudPos pos) override {
++      for (const auto& line : *m_lines) {
++        if (line.empty())
++          continue;
++        pos.y += 17.0f;
++        renderer.drawText(15.0f, pos, {0.5f, 1.0f, 0.92f, 1.0f}, line);
++      }
++      pos.y += 5.0f;
++      return pos;
++    }
++
++  private:
++    const std::array<std::string, 4>* m_lines;
++  };
++
+ 
+   struct D3D9WindowData {
+     bool unicode;
+@@ -303,7 +325,11 @@ namespace dxvk {
+       if (!m_presenter->hasSwapChain())
+         return D3D_OK;
+ 
++      const auto start = m_saEnabled ? dxvk::high_resolution_clock::now()
++                                     : dxvk::high_resolution_clock::time_point{};
+       PresentImage(presentInterval);
++      if (m_saEnabled)
++        RecordSaTiming(start);
+       return D3D_OK;
+     } catch (const DxvkError& e) {
+       Logger::err(e.message());
+@@ -622,6 +648,8 @@ namespace dxvk {
+ 
+     this->SynchronizePresent();
+     this->NormalizePresentParameters(pPresentParams);
++    m_saHistory = {};
++    m_saLines = {};
+ 
+     m_dirty    |= m_presentParams.BackBufferFormat   != pPresentParams->BackBufferFormat
+                || m_presentParams.BackBufferCount    != pPresentParams->BackBufferCount;
+@@ -1075,7 +1103,40 @@ namespace dxvk {
+     if (m_hud != nullptr) {
+       m_hud->addItem<hud::HudClientApiItem>("api", 1, GetApiName());
+       m_hud->addItem<hud::HudSamplerCount>("samplers", -1, m_parent);
++      m_hud->addItem<D3D9SaHud>("frametimes", -1, &m_saLines, &m_saEnabled);
++    }
++  }
++
++  void D3D9SwapChainEx::RecordSaTiming(dxvk::high_resolution_clock::time_point start) {
++    using Us = std::chrono::microseconds;
++    const auto now = dxvk::high_resolution_clock::now();
++    const auto timestamp = std::chrono::duration_cast<Us>(now.time_since_epoch()).count();
++    const auto present = std::chrono::duration_cast<Us>(now - start).count();
++    if (!m_saHistory.record(timestamp, present, [this] {
++      const auto counters = m_device->getStatCounters();
++      return D3D9SaCounters {
++        counters.getCtr(DxvkStatCounter::GpuIdleTicks),
++        counters.getCtr(DxvkStatCounter::CsSyncTicks),
++        counters.getCtr(DxvkStatCounter::GpuSyncTicks),
++        counters.getCtr(DxvkStatCounter::CmdDrawCalls),
++        counters.getCtr(DxvkStatCounter::PipeCountGraphics),
++        m_parent->m_saCache.saved(), m_parent->m_saCache.total()
++      };
++    }))
++      return;
++
++    const auto& r = m_saHistory.report();
++    if (!r.frames) {
++      m_saLines = {};
++      return;
+     }
++    const auto fps10 = (r.frames * 10'000'000 + r.elapsed / 2) / r.elapsed;
++    const auto ms = [&r](uint64_t t) { return (t / r.frames + 500) / 1000; };
++    m_saLines[0] = str::format((r.elapsed + 500'000) / 1'000'000, "s  ", fps10 / 10, ".",
++      fps10 % 10, " fps  max ", (r.worst + 500) / 1000, "ms  >100 ", r.slow, "/", r.frames);
++    m_saLines[1] = str::format("Present ", ms(r.present), "ms  CS ", ms(r.cs), "ms  GPU wait ", ms(r.gpu), "ms");
++    m_saLines[2] = str::format("Queue ", (100 * r.busy) / r.elapsed, "%  Draws ", r.draws / r.frames, "  Pipes +", r.pipes);
++    m_saLines[3] = str::format("Inverses saved ", r.saved / r.frames, "/", r.total / r.frames, " per frame");
+   }
+ 
+ 
+diff --git a/src/d3d9/d3d9_swapchain.h b/src/d3d9/d3d9_swapchain.h
+index 150578c..ccf3be1 100644
+--- a/src/d3d9/d3d9_swapchain.h
++++ b/src/d3d9/d3d9_swapchain.h
+@@ -3,6 +3,7 @@
+ #include "d3d9_device_child.h"
+ #include "d3d9_device.h"
+ #include "d3d9_format.h"
++#include "d3d9_sa_timing.h"
+ 
+ #include "../dxvk/hud/dxvk_hud.h"
+ 
+@@ -101,6 +102,9 @@ namespace dxvk {
+ 
+     Rc<vk::Presenter>         m_presenter;
+ 
++    D3D9SaHistory             m_saHistory;
++    std::array<std::string, 4> m_saLines;
++    bool                      m_saEnabled = false;
+     Rc<hud::Hud>              m_hud;
+ 
+     std::vector<Com<D3D9Surface, false>> m_backBuffers;
+@@ -152,6 +156,8 @@ namespace dxvk {
+ 
+     void CreateHud();
+ 
++    void RecordSaTiming(dxvk::high_resolution_clock::time_point start);
++
+     void InitRamp();
+ 
+     uint32_t GetActualFrameLatency();
+@@ -194,4 +200,4 @@ namespace dxvk {
+ 
+   };
+ 
+-}
+\ No newline at end of file
++}
+diff --git a/version.h.in b/version.h.in
+index e9cc1c3..a46f428 100644
+--- a/version.h.in
++++ b/version.h.in
+@@ -1,3 +1,3 @@
+ #pragma once
+ 
+-#define DXVK_VERSION "@VCS_TAG@"
++#define DXVK_VERSION "1.10.3-SA-0.5-cache"
