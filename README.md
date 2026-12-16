@@ -1,27 +1,9 @@
-# DXVK SA 0.5 cache experiment
+# DXVK 1.10.3 SA 0.7 Lean
 
-This is a modified build of [DXVK 1.10.3](https://github.com/doitsujin/dxvk/tree/v1.10.3) for the 32-bit Direct3D 9 version of San Andreas in Winlator. It contains no game files. The archive includes the upstream zlib/libpng license. Performance on a particular phone needs an on-device test.
+Experimental 32-bit D3D9 build for Winlator. Close the game. Back up the current local d3d9.dll outside the game directory, then put the new d3d9.dll beside gta_sa.exe. Keep the existing Wine override, renderer, resolution, affinity and Box64 version. Do not copy this DLL into a Windows system folder. Restore the backed-up DLL with the game closed to undo this test.
 
-## Install or restore
+Use DXVK_HUD=version,fps to check the SA-0.7-lean label. For a fair comparison use the same HUD on both builds, the same saved game and camera, and repeat the same route after warm-up with screen recording off. Compare 0.6, 0.7, then 0.6 again. Optional version,frametimes enables the 0.5 rolling statistics on this build. The 0.6 sampling thread and per-call profiling hooks are absent.
 
-1. Close the game. Keep a backup of the current local `d3d9.dll` outside the game folder.
-2. Copy only the supplied `d3d9.dll` next to `gta_sa.exe`. Keep your working Wine override and graphics settings.
-3. With `DXVK_HUD=version,frametimes` the version should end in `SA-0.5-cache`. Existing HUD lists that contain both entries also work.
-4. To roll back, exit and restore your previous local DLL. Leave Winlator's system directories alone.
+This branch starts from SA 0.5. It tracks bound vertex streams instead of walking all 16 slots per draw and skips duplicate fixed-function shader commands when the complete shader key is unchanged. The cache is invalidated on program changes, reset and temporary pixel-shader unbinds. It also consumes pending programmable vertex shader restoration after a transformed draw. It does not change the game's settings, remove objects or skip draw calls.
 
-## A quick measurement
-
-Run through the slow area with the screen recorder off. After at least six seconds of gameplay there, take one screenshot with the cyan lines visible. Keep the same save, route, camera, resolution and device conditions when comparing two builds. The new data appears automatically whenever the DXVK frame-time graph is enabled. For ordinary play, remove `frametimes` from the HUD list to turn off both the graph and the extra measurements.
-
-The readout covers up to ten consecutive periods of at least half a second each. It updates roughly twice per second. It starts over on a reset or a gap over two seconds. There is no new file logging or networking.
-
-- **Seconds and FPS** give the rounded duration and the rate of completed D3D9 Present calls in this window. **Max** is the longest interval between calls. **>100** counts intervals over 100 ms out of the total.
-- **Present** measures average time per frame in DXVK's PresentImage call, including image acquisition, display submission and latency waits. **CS** and **GPU wait** report average CPU time per frame in DXVK's command-stream synchronization and resource waits. These counters do not cover all processing or waits. Avoid adding them together.
-- **Queue** estimates queue activity from DXVK's idle counter. It can include driver and scheduling delays. **Draws** is the average number of DXVK draw calls per frame including the HUD. **Pipes** counts new graphics pipelines during the whole sample.
-- **Inverses saved** compares the average number of skipped matrix inversions to the number that the original fixed-function vertex constant update would perform per frame. Counts are rounded down.
-
-## Source and verification
-
-The patch keeps the 0.4 baseline state checks and 1 MiB temporary buffer. It reuses inverse view, world-view and normal matrices and transformed lights when their inputs match byte for byte. It always writes fresh constant-buffer slices. No changes were made to the game's simulation, graphics settings or sync policy.
-
-The workflow checks the upstream revision, applies `patches/sa-0.5.patch`, runs `tests/sa.cpp` against DXVK's matrix implementation and a test light type, then builds a Win32 DLL and verifies its exports and version. The host tests do not exercise Vulkan, Android or the game.
+The workflow applies both patches to pinned DXVK 1.10.3, tests cache and stream logic, and checks rendered pixels with the actual Win32 DLL on Wine and software Vulkan. It does not benchmark Android or include any game content. The original zlib/libpng license is included.

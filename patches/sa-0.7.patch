@@ -1,0 +1,211 @@
+diff --git a/src/d3d9/d3d9_device.cpp b/src/d3d9/d3d9_device.cpp
+index 70d24e6..f9ef4ae 100644
+--- a/src/d3d9/d3d9_device.cpp
++++ b/src/d3d9/d3d9_device.cpp
+@@ -2512,6 +2512,7 @@ namespace dxvk {
+       ctx->bindVertexBuffer(0, DxvkBufferSlice(), 0);
+     });
+ 
++    m_saStreams.set(0, false);
+     m_state.vertexBuffers[0].vertexBuffer = nullptr;
+     m_state.vertexBuffers[0].offset       = 0;
+     m_state.vertexBuffers[0].stride       = 0;
+@@ -2578,6 +2579,7 @@ namespace dxvk {
+       ctx->bindIndexBuffer(DxvkBufferSlice(), VK_INDEX_TYPE_UINT32);
+     });
+ 
++    m_saStreams.set(0, false);
+     m_state.vertexBuffers[0].vertexBuffer = nullptr;
+     m_state.vertexBuffers[0].offset       = 0;
+     m_state.vertexBuffers[0].stride       = 0;
+@@ -2668,6 +2670,7 @@ namespace dxvk {
+       ctx->bindShader(VK_SHADER_STAGE_GEOMETRY_BIT, nullptr);
+     });
+ 
++    m_saPS.invalidate();
+     // We unbound the pixel shader before,
+     // let's make sure that gets rebound.
+     m_flags.set(D3D9DeviceFlag::DirtyFFPixelShader);
+@@ -3009,8 +3012,10 @@ namespace dxvk {
+     auto& vbo = m_state.vertexBuffers[StreamNumber];
+     bool needsUpdate = vbo.vertexBuffer != buffer;
+ 
+-    if (needsUpdate)
++    if (needsUpdate) {
+       vbo.vertexBuffer = buffer;
++      m_saStreams.set(StreamNumber, buffer != nullptr);
++    }
+ 
+     if (buffer != nullptr) {
+       needsUpdate |= vbo.offset != OffsetInBytes
+@@ -6103,7 +6108,8 @@ namespace dxvk {
+       m_lastHazardsDS = m_activeHazardsDS;
+     }
+ 
+-    for (uint32_t i = 0; i < caps::MaxStreams; i++) {
++    static_assert(caps::MaxStreams <= 32);
++    for (uint32_t i : bit::BitMask(m_saStreams.mask())) {
+       auto* vbo = GetCommonBuffer(m_state.vertexBuffers[i].vertexBuffer);
+       if (vbo != nullptr && vbo->NeedsUpload())
+         FlushBuffer(vbo);
+@@ -6168,6 +6174,10 @@ namespace dxvk {
+ 
+     if (likely(UseProgrammableVS())) {
+       if (unlikely(m_flags.test(D3D9DeviceFlag::DirtyProgVertexShader))) {
++        // Returning from transformed vertices. Consume the rebind once,
++        // as SetVertexShader does, so a later XYZRHW draw can switch back.
++        m_flags.clr(D3D9DeviceFlag::DirtyProgVertexShader);
++        m_flags.set(D3D9DeviceFlag::DirtyFFVertexShader);
+         m_flags.set(D3D9DeviceFlag::DirtyInputLayout);
+ 
+         BindShader<DxsoProgramType::VertexShader>(
+@@ -6281,6 +6291,11 @@ namespace dxvk {
+   void D3D9DeviceEx::BindShader(
+   const D3D9CommonShader*                 pShaderModule,
+         D3D9ShaderPermutation             Permutation) {
++    if constexpr (ShaderStage == DxsoProgramType::VertexShader)
++      m_saVS.invalidate();
++    else
++      m_saPS.invalidate();
++
+     EmitCs([
+       cShader = pShaderModule->GetShader(Permutation)
+     ] (DxvkContext* ctx) {
+@@ -6657,14 +6672,16 @@ namespace dxvk {
+ 
+       key.Data.Contents.VertexClipping = IsClipPlaneEnabled();
+ 
+-      EmitCs([
+-        this,
+-        cKey     = key,
+-       &cShaders = m_ffModules
+-      ](DxvkContext* ctx) {
+-        auto shader = cShaders.GetShaderModule(this, cKey);
+-        ctx->bindShader(VK_SHADER_STAGE_VERTEX_BIT, shader.GetShader());
+-      });
++      if (m_saVS.change(key)) {
++        EmitCs([
++          this,
++          cKey     = key,
++         &cShaders = m_ffModules
++        ](DxvkContext* ctx) {
++          auto shader = cShaders.GetShaderModule(this, cKey);
++          ctx->bindShader(VK_SHADER_STAGE_VERTEX_BIT, shader.GetShader());
++        });
++      }
+     }
+ 
+     if (hasPositionT && (m_flags.test(D3D9DeviceFlag::DirtyFFViewport) || m_ffZTest != IsZTestEnabled())) {
+@@ -6845,14 +6862,16 @@ namespace dxvk {
+       if (idx >= 1)
+         key.Stages[idx - 1].Contents.ResultIsTemp = false;
+ 
+-      EmitCs([
+-        this,
+-        cKey     = key,
+-       &cShaders = m_ffModules
+-      ](DxvkContext* ctx) {
+-        auto shader = cShaders.GetShaderModule(this, cKey);
+-        ctx->bindShader(VK_SHADER_STAGE_FRAGMENT_BIT, shader.GetShader());
+-      });
++      if (m_saPS.change(key)) {
++        EmitCs([
++          this,
++          cKey     = key,
++         &cShaders = m_ffModules
++        ](DxvkContext* ctx) {
++          auto shader = cShaders.GetShaderModule(this, cKey);
++          ctx->bindShader(VK_SHADER_STAGE_FRAGMENT_BIT, shader.GetShader());
++        });
++      }
+     }
+ 
+     // Constants
+@@ -7078,6 +7097,9 @@ namespace dxvk {
+ 
+ 
+   HRESULT D3D9DeviceEx::ResetState(D3DPRESENT_PARAMETERS* pPresentationParameters) {
++    m_saVS.invalidate();
++    m_saPS.invalidate();
++
+     if (!pPresentationParameters->EnableAutoDepthStencil)
+       SetDepthStencilSurface(nullptr);
+ 
+diff --git a/src/d3d9/d3d9_device.h b/src/d3d9/d3d9_device.h
+index ae1570a..b645b74 100644
+--- a/src/d3d9/d3d9_device.h
++++ b/src/d3d9/d3d9_device.h
+@@ -12,6 +12,7 @@
+ 
+ #include "d3d9_state.h"
+ #include "d3d9_sa_cache.h"
++#include "d3d9_sa_draw.h"
+ 
+ #include "d3d9_options.h"
+ 
+@@ -1157,6 +1158,9 @@ namespace dxvk {
+     D3D9FormatHelper*               m_converter   = nullptr;
+ 
+     D3D9FFShaderModuleSet           m_ffModules;
++    SaBoundStreams                  m_saStreams;
++    SaShaderBinding<D3D9FFShaderKeyVS> m_saVS;
++    SaShaderBinding<D3D9FFShaderKeyFS> m_saPS;
+     D3D9SWVPEmulator                m_swvpEmulator;
+ 
+     Com<D3D9StateBlock, false>      m_recorder;
+diff --git a/src/d3d9/d3d9_sa_draw.h b/src/d3d9/d3d9_sa_draw.h
+new file mode 100644
+index 0000000..b2924bf
+--- /dev/null
++++ b/src/d3d9/d3d9_sa_draw.h
+@@ -0,0 +1,41 @@
++#pragma once
++
++#include <cstdint>
++#include <optional>
++
++namespace dxvk {
++
++  // Tracks the commands queued by this device, never GPU object lifetimes.
++  // VS and PS are independent. Reset a slot whenever a different shader
++  // is bound outside of the fixed-function path.
++  template<class Key>
++  class SaShaderBinding {
++  public:
++    bool change(const Key& next) {
++      if (m_last && *m_last == next)
++        return false;
++      m_last = next;
++      return true;
++    }
++
++    void invalidate() { m_last.reset(); }
++
++  private:
++    std::optional<Key> m_last;
++  };
++
++  // Include all bindings, even those absent from the vertex declaration.
++  // A managed buffer may become dirty after binding and before any draw.
++  class SaBoundStreams {
++  public:
++    void set(uint32_t stream, bool bound) {
++      const auto bit = 1u << stream;
++      if (bound) m_bits |= bit;
++      else       m_bits &= ~bit;
++    }
++    uint32_t mask() const { return m_bits; }
++  private:
++    uint32_t m_bits = 0;
++  };
++
++}
+diff --git a/version.h.in b/version.h.in
+index a46f428..ce957c9 100644
+--- a/version.h.in
++++ b/version.h.in
+@@ -1,3 +1,3 @@
+ #pragma once
+ 
+-#define DXVK_VERSION "1.10.3-SA-0.5-cache"
++#define DXVK_VERSION "1.10.3-SA-0.7-lean"
