@@ -1,0 +1,9 @@
+{
+  "type": "Box64",
+  "versionName": "0.4.4-sa1",
+  "versionCode": 1,
+  "description": "Unofficial SA1 test for Winlator. Based on ptitSeb/box64 v0.4.4, modified ARM64 direct addressing.",
+  "files": [
+    {"source": "box64", "target": "/usr/local/bin/box64"}
+  ]
+}

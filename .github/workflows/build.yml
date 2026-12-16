@@ -1,87 +1,65 @@
-name: DXVK SA x86
+name: Box64 SA1 for official Winlator
 on: [push, workflow_dispatch]
 permissions:
   contents: read
 jobs:
-  build:
-    runs-on: ubuntu-22.04
-    timeout-minutes: 18
+  arm64:
+    runs-on: ubuntu-22.04-arm
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Fetch and patch DXVK 1.10.3
+      - name: Fetch pinned translator and official component
         run: |
-          git clone --recursive --depth 1 --branch v1.10.3 https://github.com/doitsujin/dxvk.git source
-          test "$(git -C source rev-parse HEAD)" = e4fd5e9e8d335e8a2c0814829207cbd421f7e40e
-          git -C source apply --check ../patches/sa-0.5.patch
-          git -C source apply ../patches/sa-0.5.patch
-          git -C source apply --check ../patches/sa-0.6.patch
-          git -C source apply ../patches/sa-0.6.patch
-      - name: Test transform cache, CPU profiling and timing windows
-        run: |
-          g++ -std=c++17 -O3 -msse3 -include cstdint -Isource/src tests/sa.cpp source/src/util/util_matrix.cpp -o test-sa
-          ./test-sa
-          g++ -std=c++17 -O3 -Wall -Wextra -Werror -pthread -Isource/src tests/profile.cpp -o test-profile
-          ./test-profile
-      - name: Install build tools
+          git clone --depth 1 -b v0.4.4 https://github.com/ptitSeb/box64.git source
+          test "$(git -C source rev-parse HEAD)" = 2f130fab1d6e1a4ee8a71dc60cfdfcc839ad192a
+          curl --fail --retry 3 -LsS https://raw.githubusercontent.com/brunodev85/winlator-app/dce5d3f6486ad36981ec0d74e780f99e5a0a4530/app/src/main/assets/box64/box64-0.4.4.tzst -o stock.tzst
+          test "$(git hash-object stock.tzst)" = c505bc89a765f1e259491730f3064772bfb5e00f
+          mkdir stock
+          tar --zstd -tvf stock.tzst
+          tar --zstd -xf stock.tzst -C stock
+          readelf -l stock/usr/local/bin/box64 | grep interpreter
+          readelf -d stock/usr/local/bin/box64 | grep NEEDED
+      - name: Install native tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y g++-mingw-w64-i686-posix binutils-mingw-w64-i686 meson ninja-build glslang-tools
-          sudo update-alternatives --set i686-w64-mingw32-g++ /usr/bin/i686-w64-mingw32-g++-posix
-          sudo update-alternatives --set i686-w64-mingw32-gcc /usr/bin/i686-w64-mingw32-gcc-posix
-      - name: Build 32-bit profiler tests
+          sudo apt-get install -y cmake ninja-build patchelf zstd binutils-x86-64-linux-gnu
+      - name: Build ARM64 translator with Winlator GLIBC options
         run: |
-          mkdir smoke
-          i686-w64-mingw32-g++ -std=c++17 -O2 -static -DNOMINMAX -D_WIN32_WINNT=0x0a00 -Isource/src tests/profile.cpp -o smoke/profile.exe
-          i686-w64-mingw32-g++ -std=c++17 -O2 -static tests/smoke.cpp -o smoke/smoke.exe -ld3d9
-      - name: Compile and verify D3D9
+          python3 box64/sa1.py source/src/dynarec/arm64/dynarec_arm64_helper.c
+          git -C source diff --check
+          git -C source diff
+          cmake -G Ninja -S source -B build -DCMAKE_BUILD_TYPE=Release -DARM64=1 -DWINLATOR_GLIBC=1 -DARM_DYNAREC=1 -DBAD_SIGNAL=1 -DHAVE_TRACE=0 -DSTATICBUILD=0 -DBOX32=0 -DCI=1 -DCMAKE_C_FLAGS=-mtune=cortex-a76
+          cmake --build build --target box64 -j 4
+      - name: Run x86 tests on native ARM64
         run: |
-          cd source
-          meson setup build --cross-file build-win32.txt --buildtype release -Denable_tests=false
-          ninja -C build -j 2 src/d3d9/d3d9.dll
-          dll=build/src/d3d9/d3d9.dll
-          file "$dll" | grep 'PE32 executable'
-          i686-w64-mingw32-objdump -p "$dll" > exports.txt
-          grep -E ' Direct3DCreate9$' exports.txt
-          grep -E ' Direct3DCreate9Ex$' exports.txt
-          strings "$dll" > strings.txt
-          grep -F '1.10.3-SA-0.6-cpu' strings.txt
-          grep -F 'CPU/frame' strings.txt
-          grep -F 'GetThreadTimes' exports.txt
-          mkdir ../package
-          cp "$dll" LICENSE ../package/
-          cp ../README.md ../package/
-          cd ../package
-          sha256sum d3d9.dll > SHA256SUMS.txt
-      - name: Set up 32-bit Wine and software Vulkan
+          build/box64 -v
+          x86_64-linux-gnu-as --64 box64/check.S -o check.o
+          x86_64-linux-gnu-ld -Tdata=0x620000 check.o -o check
+          export BOX64_NOBANNER=0 BOX64_DYNAREC=1 BOX64_DYNAREC_LOG=1 BOX64_DYNAREC_CALLRET=1 BOX64_DYNAREC_BIGBLOCK=3 BOX64_DYNAREC_FORWARD=512
+          timeout 25s build/box64 ./check
+          echo "Native Arm runner passed the 32-bit addressing loop."
+      - name: Package separately selectable component
         run: |
-          sudo dpkg --add-architecture i386
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends wine wine32:i386 xvfb xauth imagemagick libvulkan1:i386 mesa-vulkan-drivers:i386 libx11-6:i386 libxext6:i386 libxrender1:i386 libxrandr2:i386 libxcursor1:i386 libxi6:i386 libxinerama1:i386 libfreetype6:i386 libfontconfig1:i386
-      - name: Exercise profiler and real d3d9.dll under Wine
-        timeout-minutes: 4
-        env:
-          WINEARCH: win32
-          WINEDEBUG: '-all'
-          WINEDLLOVERRIDES: 'd3d9=n;mscoree,mshtml='
-          DXVK_HUD: 'version,frametimes'
-          DXVK_LOG_PATH: '.'
-        run: |
-          export WINEPREFIX="$RUNNER_TEMP/sa-wine32"
-          export VK_ICD_FILENAMES="$(find /usr/share/vulkan/icd.d -name 'lvp*json' | grep -E 'i686|i386' | head -1)"
-          test -f "$VK_ICD_FILENAMES"
-          cp package/d3d9.dll smoke/
-          cd smoke
-          xvfb-run -a -s '-screen 0 800x600x24' bash ../tests/wine-smoke.sh || { cat smoke_d3d9.log || true; exit 1; }
+          mkdir pack output
+          cp build/box64 pack/box64
+          strip --strip-unneeded pack/box64
+          stock=stock/usr/local/bin/box64
+          loader=$(patchelf --print-interpreter "$stock")
+          test -n "$loader"
+          patchelf --set-interpreter "$loader" pack/box64
+          test "$(patchelf --print-interpreter pack/box64)" = "$loader"
+          file pack/box64
+          readelf -d pack/box64 | grep NEEDED
+          readelf -l pack/box64 | grep interpreter
+          cp source/LICENSE pack/LICENSE
+          cp box64/profile.json pack/
+          tar --format=ustar --zstd -C pack -cf output/box64-0.4.4-sa1.wcp profile.json box64 LICENSE
+          tar --zstd -tvf output/box64-0.4.4-sa1.wcp
+          sha256sum output/* pack/box64
       - uses: actions/upload-artifact@v4
         with:
-          name: wine-profiler-check
-          path: smoke/hud.png
-          retention-days: 7
-          if-no-files-found: error
-      - uses: actions/upload-artifact@v4
-        with:
-          name: dxvk-sa-0.6-cpu-win32
-          path: package/
+          name: box64-0.4.4-sa1-winlator
+          path: output/box64-0.4.4-sa1.wcp
           if-no-files-found: error
