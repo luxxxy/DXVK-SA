@@ -2,11 +2,17 @@ name: DXVK SA x86
 on: [push, workflow_dispatch]
 jobs:
   build:
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [baseline, upload4m]
     runs-on: ubuntu-22.04
     steps:
       - name: Fetch upstream
         run: git clone --recursive --depth 1 --branch v1.10.3 https://github.com/doitsujin/dxvk.git source
       - name: Apply SA optimizations
+        env:
+          SA_VARIANT: ${{ matrix.variant }}
         run: |
           cd source
           python3 - <<'PY'
@@ -23,7 +29,13 @@ jobs:
           replace('    m_state.transforms[idx] = ConvertMatrix(pMatrix);', '    const auto matrix = ConvertMatrix(pMatrix);\n    if (std::memcmp(&m_state.transforms[idx], &matrix, sizeof(matrix)) == 0)\n      return D3D_OK;\n\n    m_state.transforms[idx] = matrix;')
           replace('    D3D9VertexDecl* decl = nullptr;\n\n    auto iter = m_fvfTable.find(FVF);', '    if (!ShouldRecord() && m_state.vertexDecl.ptr() != nullptr && m_state.vertexDecl->GetFVF() == FVF)\n      return D3D_OK;\n\n    D3D9VertexDecl* decl = nullptr;\n\n    auto iter = m_fvfTable.find(FVF);')
           replace('    return this->SetVertexDeclaration(decl);', '    if (!ShouldRecord() && decl == m_state.vertexDecl.ptr())\n      return D3D_OK;\n\n    return this->SetVertexDeclaration(decl);')
+          import os
+          variant = os.environ['SA_VARIANT']
+          if variant == 'upload4m':
+              replace('constexpr VkDeviceSize DefaultSize = 1 << 20;', 'constexpr VkDeviceSize DefaultSize = UpBuffer ? (4 << 20) : (1 << 20);')
           p.write_text(s)
+          v = Path('version.h.in')
+          v.write_text(v.read_text().replace('@VCS_TAG@', '1.10.3-SA-0.4-' + variant))
           PY
       - name: Install build tools
         run: |
@@ -40,6 +52,6 @@ jobs:
           i686-w64-mingw32-objdump -p build/src/d3d9/d3d9.dll | grep Direct3DCreate9
       - uses: actions/upload-artifact@v4
         with:
-          name: dxvk-sa-0.3-win32
+          name: dxvk-sa-0.4-${{ matrix.variant }}-win32
           path: source/build/src/d3d9/d3d9.dll
           if-no-files-found: error
