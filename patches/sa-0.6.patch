@@ -1,0 +1,856 @@
+diff --git a/src/d3d9/d3d9_common_buffer.cpp b/src/d3d9/d3d9_common_buffer.cpp
+index 8d14237..7fb6321 100644
+--- a/src/d3d9/d3d9_common_buffer.cpp
++++ b/src/d3d9/d3d9_common_buffer.cpp
+@@ -50,7 +50,7 @@ namespace dxvk {
+ 
+   void D3D9CommonBuffer::PreLoad() {
+     if (IsPoolManaged(m_desc.Pool)) {
+-      auto lock = m_parent->LockDevice();
++      auto lock = m_parent->LockDevice(SaPhase::Data);
+ 
+       if (NeedsUpload())
+         m_parent->FlushBuffer(this);
+diff --git a/src/d3d9/d3d9_common_texture.cpp b/src/d3d9/d3d9_common_texture.cpp
+index 22bc37c..13e5067 100644
+--- a/src/d3d9/d3d9_common_texture.cpp
++++ b/src/d3d9/d3d9_common_texture.cpp
+@@ -573,7 +573,7 @@ namespace dxvk {
+     if (!IsManaged())
+       return;
+ 
+-    auto lock = m_device->LockDevice();
++    auto lock = m_device->LockDevice(SaPhase::Data);
+     m_device->UploadManagedTexture(this);
+     m_device->MarkTextureUploaded(this);
+   }
+@@ -581,7 +581,7 @@ namespace dxvk {
+ 
+   void D3D9CommonTexture::PreLoadSubresource(UINT Subresource) {
+     if (IsManaged()) {
+-      auto lock = m_device->LockDevice();
++      auto lock = m_device->LockDevice(SaPhase::Data);
+ 
+       if (NeedsUpload(Subresource)) {
+         m_device->FlushImage(this, Subresource);
+diff --git a/src/d3d9/d3d9_device.cpp b/src/d3d9/d3d9_device.cpp
+index 70d24e6..0010b2a 100644
+--- a/src/d3d9/d3d9_device.cpp
++++ b/src/d3d9/d3d9_device.cpp
+@@ -441,6 +441,7 @@ namespace dxvk {
+           D3DPOOL             Pool,
+           IDirect3DTexture9** ppTexture,
+           HANDLE*             pSharedHandle) {
++    SaScope profile(m_saSampler.probe, SaPhase::Data);
+     InitReturnPtr(ppTexture);
+ 
+     if (unlikely(ppTexture == nullptr))
+@@ -499,6 +500,7 @@ namespace dxvk {
+           D3DPOOL                   Pool,
+           IDirect3DVolumeTexture9** ppVolumeTexture,
+           HANDLE*                   pSharedHandle) {
++    SaScope profile(m_saSampler.probe, SaPhase::Data);
+     InitReturnPtr(ppVolumeTexture);
+ 
+     if (unlikely(ppVolumeTexture == nullptr))
+@@ -547,6 +549,7 @@ namespace dxvk {
+           D3DPOOL                 Pool,
+           IDirect3DCubeTexture9** ppCubeTexture,
+           HANDLE*                 pSharedHandle) {
++    SaScope profile(m_saSampler.probe, SaPhase::Data);
+     InitReturnPtr(ppCubeTexture);
+ 
+     if (unlikely(ppCubeTexture == nullptr))
+@@ -594,6 +597,7 @@ namespace dxvk {
+           D3DPOOL                  Pool,
+           IDirect3DVertexBuffer9** ppVertexBuffer,
+           HANDLE*                  pSharedHandle) {
++    SaScope profile(m_saSampler.probe, SaPhase::Data);
+     InitReturnPtr(ppVertexBuffer);
+ 
+     if (unlikely(ppVertexBuffer == nullptr))
+@@ -633,6 +637,7 @@ namespace dxvk {
+           D3DPOOL                 Pool,
+           IDirect3DIndexBuffer9** ppIndexBuffer,
+           HANDLE*                 pSharedHandle) {
++    SaScope profile(m_saSampler.probe, SaPhase::Data);
+     InitReturnPtr(ppIndexBuffer);
+ 
+     if (unlikely(ppIndexBuffer == nullptr))
+@@ -713,7 +718,7 @@ namespace dxvk {
+     const RECT*              pSourceRect,
+           IDirect3DSurface9* pDestinationSurface,
+     const POINT*             pDestPoint) {
+-    D3D9DeviceLock lock = LockDevice();
++    D3D9DeviceLock lock = LockDevice(SaPhase::Data);
+ 
+     D3D9Surface* src = static_cast<D3D9Surface*>(pSourceSurface);
+     D3D9Surface* dst = static_cast<D3D9Surface*>(pDestinationSurface);
+@@ -783,7 +788,7 @@ namespace dxvk {
+   HRESULT STDMETHODCALLTYPE D3D9DeviceEx::UpdateTexture(
+           IDirect3DBaseTexture9* pSourceTexture,
+           IDirect3DBaseTexture9* pDestinationTexture) {
+-    D3D9DeviceLock lock = LockDevice();
++    D3D9DeviceLock lock = LockDevice(SaPhase::Data);
+ 
+     if (!pDestinationTexture || !pSourceTexture)
+       return D3DERR_INVALIDCALL;
+@@ -850,7 +855,7 @@ namespace dxvk {
+   HRESULT STDMETHODCALLTYPE D3D9DeviceEx::GetRenderTargetData(
+           IDirect3DSurface9* pRenderTarget,
+           IDirect3DSurface9* pDestSurface) {
+-    D3D9DeviceLock lock = LockDevice();
++    D3D9DeviceLock lock = LockDevice(SaPhase::Data);
+ 
+     D3D9Surface* src = static_cast<D3D9Surface*>(pRenderTarget);
+     D3D9Surface* dst = static_cast<D3D9Surface*>(pDestSurface);
+@@ -922,7 +927,7 @@ namespace dxvk {
+           IDirect3DSurface9*   pDestSurface,
+     const RECT*                pDestRect,
+           D3DTEXTUREFILTERTYPE Filter) {
+-    D3D9DeviceLock lock = LockDevice();
++    D3D9DeviceLock lock = LockDevice(SaPhase::Data);
+ 
+     D3D9Surface* dst = static_cast<D3D9Surface*>(pDestSurface);
+     D3D9Surface* src = static_cast<D3D9Surface*>(pSourceSurface);
+@@ -1131,7 +1136,7 @@ namespace dxvk {
+           IDirect3DSurface9* pSurface,
+     const RECT*              pRect,
+           D3DCOLOR           Color) {
+-    D3D9DeviceLock lock = LockDevice();
++    D3D9DeviceLock lock = LockDevice(SaPhase::Data);
+ 
+     D3D9Surface* dst = static_cast<D3D9Surface*>(pSurface);
+ 
+@@ -2404,7 +2409,7 @@ namespace dxvk {
+           D3DPRIMITIVETYPE PrimitiveType,
+           UINT             StartVertex,
+           UINT             PrimitiveCount) {
+-    D3D9DeviceLock lock = LockDevice();
++    D3D9DeviceLock lock = LockDevice(SaPhase::Draw);
+ 
+     if (unlikely(m_state.vertexDecl == nullptr))
+       return D3DERR_INVALIDCALL;
+@@ -2440,7 +2445,7 @@ namespace dxvk {
+           UINT             NumVertices,
+           UINT             StartIndex,
+           UINT             PrimitiveCount) {
+-    D3D9DeviceLock lock = LockDevice();
++    D3D9DeviceLock lock = LockDevice(SaPhase::Draw);
+ 
+     if (unlikely(m_state.vertexDecl == nullptr))
+       return D3DERR_INVALIDCALL;
+@@ -2476,7 +2481,7 @@ namespace dxvk {
+           UINT             PrimitiveCount,
+     const void*            pVertexStreamZeroData,
+           UINT             VertexStreamZeroStride) {
+-    D3D9DeviceLock lock = LockDevice();
++    D3D9DeviceLock lock = LockDevice(SaPhase::Draw);
+ 
+     if (unlikely(m_state.vertexDecl == nullptr))
+       return D3DERR_INVALIDCALL;
+@@ -2529,7 +2534,7 @@ namespace dxvk {
+           D3DFORMAT        IndexDataFormat,
+     const void*            pVertexStreamZeroData,
+           UINT             VertexStreamZeroStride) {
+-    D3D9DeviceLock lock = LockDevice();
++    D3D9DeviceLock lock = LockDevice(SaPhase::Draw);
+ 
+     if (unlikely(m_state.vertexDecl == nullptr))
+         return D3DERR_INVALIDCALL;
+@@ -2595,7 +2600,7 @@ namespace dxvk {
+           IDirect3DVertexBuffer9*      pDestBuffer,
+           IDirect3DVertexDeclaration9* pVertexDecl,
+           DWORD                        Flags) {
+-    D3D9DeviceLock lock = LockDevice();
++    D3D9DeviceLock lock = LockDevice(SaPhase::Draw);
+ 
+     if (unlikely(pDestBuffer == nullptr || pVertexDecl == nullptr))
+       return D3DERR_INVALIDCALL;
+@@ -2701,6 +2706,7 @@ namespace dxvk {
+   HRESULT STDMETHODCALLTYPE D3D9DeviceEx::CreateVertexDeclaration(
+     const D3DVERTEXELEMENT9*            pVertexElements,
+           IDirect3DVertexDeclaration9** ppDecl) {
++    SaScope profile(m_saSampler.probe, SaPhase::Data);
+     InitReturnPtr(ppDecl);
+ 
+     if (unlikely(ppDecl == nullptr || pVertexElements == nullptr))
+@@ -2812,6 +2818,7 @@ namespace dxvk {
+   HRESULT STDMETHODCALLTYPE D3D9DeviceEx::CreateVertexShader(
+     const DWORD*                   pFunction,
+           IDirect3DVertexShader9** ppShader) {
++    SaScope profile(m_saSampler.probe, SaPhase::Data);
+     // CreateVertexShader does not init the
+     // return ptr unlike CreatePixelShader
+ 
+@@ -3145,6 +3152,7 @@ namespace dxvk {
+   HRESULT STDMETHODCALLTYPE D3D9DeviceEx::CreatePixelShader(
+     const DWORD*                  pFunction,
+           IDirect3DPixelShader9** ppShader) {
++    SaScope profile(m_saSampler.probe, SaPhase::Data);
+     InitReturnPtr(ppShader);
+ 
+     if (unlikely(ppShader == nullptr))
+@@ -3357,6 +3365,7 @@ namespace dxvk {
+ 
+ 
+   HRESULT STDMETHODCALLTYPE D3D9DeviceEx::CreateQuery(D3DQUERYTYPE Type, IDirect3DQuery9** ppQuery) {
++    SaScope profile(m_saSampler.probe, SaPhase::Data);
+     HRESULT hr = D3D9Query::QuerySupported(this, Type);
+ 
+     if (ppQuery == nullptr || hr != D3D_OK)
+@@ -3485,6 +3494,7 @@ namespace dxvk {
+           IDirect3DSurface9** ppSurface,
+           HANDLE*             pSharedHandle,
+           DWORD               Usage) {
++    SaScope profile(m_saSampler.probe, SaPhase::Data);
+     InitReturnPtr(ppSurface);
+ 
+     if (unlikely(ppSurface == nullptr))
+@@ -3529,6 +3539,7 @@ namespace dxvk {
+           IDirect3DSurface9** ppSurface,
+           HANDLE*             pSharedHandle,
+           DWORD               Usage) {
++    SaScope profile(m_saSampler.probe, SaPhase::Data);
+     InitReturnPtr(ppSurface);
+ 
+     if (unlikely(ppSurface == nullptr))
+@@ -3578,6 +3589,7 @@ namespace dxvk {
+           IDirect3DSurface9** ppSurface,
+           HANDLE*             pSharedHandle,
+           DWORD               Usage) {
++    SaScope profile(m_saSampler.probe, SaPhase::Data);
+     InitReturnPtr(ppSurface);
+ 
+     if (unlikely(ppSurface == nullptr))
+@@ -4145,7 +4157,7 @@ namespace dxvk {
+             D3DLOCKED_BOX*          pLockedBox,
+       const D3DBOX*                 pBox,
+             DWORD                   Flags) {
+-    D3D9DeviceLock lock = LockDevice();
++    D3D9DeviceLock lock = LockDevice(SaPhase::Data);
+ 
+     UINT Subresource = pResource->CalcSubresource(Face, MipLevel);
+ 
+@@ -4395,7 +4407,7 @@ namespace dxvk {
+         D3D9CommonTexture*      pResource,
+         UINT                    Face,
+         UINT                    MipLevel) {
+-    D3D9DeviceLock lock = LockDevice();
++    D3D9DeviceLock lock = LockDevice(SaPhase::Data);
+ 
+     UINT Subresource = pResource->CalcSubresource(Face, MipLevel);
+ 
+@@ -4605,7 +4617,7 @@ namespace dxvk {
+           UINT                    SizeToLock,
+           void**                  ppbData,
+           DWORD                   Flags) {
+-    D3D9DeviceLock lock = LockDevice();
++    D3D9DeviceLock lock = LockDevice(SaPhase::Data);
+ 
+     if (unlikely(ppbData == nullptr))
+       return D3DERR_INVALIDCALL;
+@@ -4760,7 +4772,7 @@ namespace dxvk {
+ 
+   HRESULT D3D9DeviceEx::UnlockBuffer(
+         D3D9CommonBuffer*       pResource) {
+-    D3D9DeviceLock lock = LockDevice();
++    D3D9DeviceLock lock = LockDevice(SaPhase::Data);
+ 
+     if (pResource->DecrementLockCount() != 0)
+       return D3D_OK;
+diff --git a/src/d3d9/d3d9_device.h b/src/d3d9/d3d9_device.h
+index ae1570a..84fd4c1 100644
+--- a/src/d3d9/d3d9_device.h
++++ b/src/d3d9/d3d9_device.h
+@@ -878,8 +878,8 @@ namespace dxvk {
+ 
+     void BindIndices();
+ 
+-    D3D9DeviceLock LockDevice() {
+-      return m_multithread.AcquireLock();
++    D3D9DeviceLock LockDevice(SaPhase phase = SaPhase::State) {
++      return m_multithread.AcquireLock(m_saSampler.probe, phase);
+     }
+ 
+     const D3D9Options* GetOptions() const {
+@@ -1177,6 +1177,7 @@ namespace dxvk {
+ 
+     Com<D3D9Surface, false>         m_autoDepthStencil;
+ 
++    SaSampler                       m_saSampler;
+     Com<D3D9SwapChainEx, false>     m_implicitSwapchain;
+ 
+     const D3D9Options               m_d3d9Options;
+diff --git a/src/d3d9/d3d9_multithread.h b/src/d3d9/d3d9_multithread.h
+index f91857b..3539413 100644
+--- a/src/d3d9/d3d9_multithread.h
++++ b/src/d3d9/d3d9_multithread.h
+@@ -1,6 +1,7 @@
+ #pragma once
+ 
+ #include "d3d9_include.h"
++#include "d3d9_sa_cpu.h"
+ 
+ namespace dxvk {
+ 
+@@ -16,16 +17,14 @@ namespace dxvk {
+ 
+   public:
+ 
+-    D3D9DeviceLock()
+-      : m_mutex(nullptr) { }
+-
+-    D3D9DeviceLock(sync::RecursiveSpinlock& mutex)
+-      : m_mutex(&mutex) {
+-      mutex.lock();
++    D3D9DeviceLock(sync::RecursiveSpinlock* mutex, SaProbe& probe, SaPhase phase)
++      : m_scope(probe, phase), m_mutex(mutex) {
++      if (m_mutex)
++        m_mutex->lock();
+     }
+ 
+     D3D9DeviceLock(D3D9DeviceLock&& other)
+-      : m_mutex(other.m_mutex) {
++      : m_scope(std::move(other.m_scope)), m_mutex(other.m_mutex) {
+       other.m_mutex = nullptr;
+     }
+ 
+@@ -33,6 +32,7 @@ namespace dxvk {
+       if (m_mutex)
+         m_mutex->unlock();
+ 
++      m_scope = std::move(other.m_scope);
+       m_mutex = other.m_mutex;
+       other.m_mutex = nullptr;
+       return *this;
+@@ -45,6 +45,7 @@ namespace dxvk {
+ 
+   private:
+ 
++    SaScope m_scope;
+     sync::RecursiveSpinlock* m_mutex;
+ 
+   };
+@@ -60,10 +61,8 @@ namespace dxvk {
+     D3D9Multithread(
+       BOOL                  Protected);
+ 
+-    D3D9DeviceLock AcquireLock() {
+-      return m_protected
+-        ? D3D9DeviceLock(m_mutex)
+-        : D3D9DeviceLock();
++    D3D9DeviceLock AcquireLock(SaProbe& probe, SaPhase phase) {
++      return D3D9DeviceLock(m_protected ? &m_mutex : nullptr, probe, phase);
+     }
+ 
+   private:
+@@ -74,4 +73,4 @@ namespace dxvk {
+ 
+   };
+ 
+-}
+\ No newline at end of file
++}
+diff --git a/src/d3d9/d3d9_sa_cpu.h b/src/d3d9/d3d9_sa_cpu.h
+new file mode 100644
+index 0000000..7cf0c5c
+--- /dev/null
++++ b/src/d3d9/d3d9_sa_cpu.h
+@@ -0,0 +1,181 @@
++#pragma once
++
++#include <array>
++#include <atomic>
++#include <cstdint>
++#include <utility>
++#ifdef _WIN32
++#include "../util/thread.h"
++#else
++#include <thread>
++#include <chrono>
++#endif
++
++namespace dxvk {
++
++  // SA 0.6. Sample the phase of the presenting thread without a timer,
++  // allocation or RMW operation on every call. These are wall samples.
++  enum class SaPhase : uint32_t { Out, Draw, State, Data, Present, Count };
++
++  struct SaSamples {
++    static constexpr uint32_t Count = uint32_t(SaPhase::Count);
++    std::array<uint32_t, Count> n = {};
++    uint32_t get(SaPhase p) const { return n[uint32_t(p)]; }
++    uint32_t api() const {
++      return get(SaPhase::Draw) + get(SaPhase::State) + get(SaPhase::Data);
++    }
++    uint32_t total() const { return api() + get(SaPhase::Out) + get(SaPhase::Present); }
++    SaSamples delta(const SaSamples& old) const {
++      SaSamples d;
++      for (uint32_t i = 0; i < Count; ++i)
++        d.n[i] = n[i] - old.n[i];
++      return d;
++    }
++    void add(const SaSamples& part) {
++      for (uint32_t i = 0; i < Count; ++i)
++        n[i] += part.n[i];
++    }
++  };
++
++  struct SaCpuTimes {
++    static constexpr uint64_t Missing = UINT64_MAX;
++    uint64_t main = Missing, worker = Missing;
++
++    static uint64_t diff(uint64_t a, uint64_t b, uint64_t elapsed) {
++      // Reject failed, frozen, reversed and implausible thread clocks.
++      if (a == Missing || b == Missing || a <= b || a - b > elapsed + 25'000)
++        return Missing;
++      return a - b;
++    }
++    SaCpuTimes delta(const SaCpuTimes& old, uint64_t elapsed) const {
++      return {diff(main, old.main, elapsed), diff(worker, old.worker, elapsed)};
++    }
++  };
++
++  class SaProbe {
++  public:
++    SaProbe() {
++      for (auto& count : m_counts)
++        std::atomic_init(&count, 0u);
++    }
++
++    void watch(uint32_t tid) { m_owner.store(tid, std::memory_order_relaxed); }
++    uint32_t owner() const { return m_owner.load(std::memory_order_relaxed); }
++
++    template<typename GetId>
++    bool enter(SaPhase p, GetId current) {
++      uint32_t tid = owner();
++      if (!tid || tid != current() || m_phase.load(std::memory_order_relaxed) != SaPhase::Out)
++        return false;
++      m_phase.store(p, std::memory_order_relaxed);
++      return true;
++    }
++
++    void leave() { m_phase.store(SaPhase::Out, std::memory_order_relaxed); }
++
++    // Only the sampler thread writes the counts. A tick at a frame
++    // boundary may land on the adjacent frame, but is never counted twice.
++    void tick() {
++      const auto i = uint32_t(m_phase.load(std::memory_order_relaxed));
++      m_counts[i].fetch_add(1, std::memory_order_relaxed);
++    }
++    SaSamples snapshot() const {
++      SaSamples r;
++      for (uint32_t i = 0; i < SaSamples::Count; ++i)
++        r.n[i] = m_counts[i].load(std::memory_order_relaxed);
++      return r;
++    }
++
++  private:
++    std::atomic<uint32_t> m_owner {0};
++    std::atomic<SaPhase> m_phase {SaPhase::Out};
++    std::array<std::atomic<uint32_t>, SaSamples::Count> m_counts {};
++  };
++
++  // Tag the outermost call. Nested device calls keep the parent's tag.
++  class SaScope {
++  public:
++    SaScope() = default;
++    SaScope(SaProbe& probe, SaPhase phase) {
++      if (probe.enter(phase, [] { return currentId(); }))
++        m_probe = &probe;
++    }
++    SaScope(SaScope&& other) noexcept : m_probe(std::exchange(other.m_probe, nullptr)) { }
++    SaScope& operator=(SaScope&& other) noexcept {
++      if (this != &other) {
++        if (m_probe) m_probe->leave();
++        m_probe = std::exchange(other.m_probe, nullptr);
++      }
++      return *this;
++    }
++    ~SaScope() { if (m_probe) m_probe->leave(); }
++
++    static uint32_t currentId() {
++#ifdef _WIN32
++      return dxvk::this_thread::get_id();
++#else
++      static std::atomic<uint32_t> next {1};
++      static thread_local uint32_t id = next.fetch_add(1);
++      return id;
++#endif
++    }
++
++  private:
++    SaProbe* m_probe = nullptr;
++  };
++
++  // One sleeping observer per profiled device, launched only when the
++  // frametimes HUD is active. No access to game data or thread stacks.
++  class SaSampler {
++  public:
++    SaProbe probe;
++
++    bool bindCaller() {
++      const auto tid = SaScope::currentId();
++      if (m_failed || probe.owner() == tid)
++        return false;
++      if (!m_thread.joinable()) {
++        try {
++          m_thread = Thread([this] { run(); });
++        } catch (...) {
++          m_failed = true;
++          return false;
++        }
++      }
++      probe.watch(tid);
++      return true;
++    }
++
++    ~SaSampler() {
++      m_stop.store(true, std::memory_order_release);
++      if (m_thread.joinable())
++        m_thread.join();
++    }
++
++  private:
++#ifdef _WIN32
++    using Thread = dxvk::thread;
++#else
++    using Thread = std::thread;
++#endif
++    void run() {
++      uint32_t seed = 0x214da5u;
++      while (!m_stop.load(std::memory_order_acquire)) {
++        // Vary the interval to reduce aliasing with periodic frame work.
++        seed = 1664525u * seed + 1013904223u;
++        uint32_t delay = 3 + (seed >> 30);
++#ifdef _WIN32
++        ::Sleep(delay);
++#else
++        std::this_thread::sleep_for(std::chrono::milliseconds(delay));
++#endif
++        probe.tick();
++      }
++    }
++
++    Thread m_thread;
++    bool m_failed = false;
++    std::atomic<bool> m_stop {false};
++  };
++
++}
+diff --git a/src/d3d9/d3d9_sa_hud.h b/src/d3d9/d3d9_sa_hud.h
+new file mode 100644
+index 0000000..2f24584
+--- /dev/null
++++ b/src/d3d9/d3d9_sa_hud.h
+@@ -0,0 +1,55 @@
++#pragma once
++
++#include <iomanip>
++#include <sstream>
++#include <string>
++
++#include "d3d9_sa_timing.h"
++
++namespace dxvk {
++
++  using SaLines = std::array<std::string, 8>;
++
++  inline SaLines saFormatReport(const D3D9SaReport& r) {
++    SaLines lines;
++    if (!r.frames || !r.elapsed)
++      return lines;
++
++    auto decimal = [](uint64_t tenths) {
++      return std::to_string(tenths / 10) + "." + std::to_string(tenths % 10);
++    };
++    auto ms = [&r](uint64_t us) {
++      if (us == SaCpuTimes::Missing)
++        return std::string("n/a");
++      return std::to_string((us / r.frames + 500) / 1000) + "ms";
++    };
++    auto row = [](const char* label, const SaSamples& s) {
++      std::ostringstream result;
++      result << std::left << std::setw(6) << label << std::right;
++      for (SaPhase p : {SaPhase::Out, SaPhase::Draw, SaPhase::State, SaPhase::Data, SaPhase::Present}) {
++        result << std::setw(6);
++        if (s.total() < 40)
++          result << "-";
++        else
++          result << (100ull * s.get(p) + s.total() / 2) / s.total();
++      }
++      return result.str();
++    };
++
++    lines[0] = decimal((r.elapsed + 50'000) / 100'000) + "s  " +
++      decimal((10'000'000 * r.frames + r.elapsed / 2) / r.elapsed) + "fps  " +
++      ms(r.elapsed) + "  max " + std::to_string((r.worst + 500) / 1000) + "ms";
++    lines[1] = "CPU/frame  Main " + ms(r.cpu.main) + "  Worker " + ms(r.cpu.worker);
++    lines[2] = "Wall%    Out  Draw State  Data  Pres";
++    lines[3] = row("All", r.samples);
++    lines[4] = row("Slow", r.slowSamples);
++    lines[5] = "Slow " + std::to_string(r.slow) + "/" + std::to_string(r.frames)
++      + " frames  " + std::to_string(r.slowSamples.total()) + "/"
++      + std::to_string(r.samples.total()) + " ticks";
++    lines[6] = "Present " + ms(r.present) + "  CS wait " + ms(r.cs) + "  GPU " + ms(r.gpu);
++    lines[7] = "Queue " + std::to_string(100 * r.busy / r.elapsed) + "%  Draws " +
++      std::to_string(r.draws / r.frames) + "  Pipes +" + std::to_string(r.pipes);
++    return lines;
++  }
++
++}
+diff --git a/src/d3d9/d3d9_sa_timing.h b/src/d3d9/d3d9_sa_timing.h
+index bf3d853..9dea5c2 100644
+--- a/src/d3d9/d3d9_sa_timing.h
++++ b/src/d3d9/d3d9_sa_timing.h
+@@ -4,6 +4,8 @@
+ #include <array>
+ #include <cstdint>
+ 
++#include "d3d9_sa_cpu.h"
++
+ namespace dxvk {
+ 
+   // SA 0.5. All times are in microseconds. Sample device counters twice
+@@ -11,28 +13,33 @@ namespace dxvk {
+   struct D3D9SaCounters {
+     uint64_t idle, cs, gpu, draws, pipes;
+     uint32_t saved, total;
++    SaCpuTimes cpu = {};
+   };
+ 
+   struct D3D9SaReport {
+     uint64_t elapsed = 0, present = 0, worst = 0, slow = 0, frames = 0;
+     uint64_t busy = 0, cs = 0, gpu = 0, draws = 0, pipes = 0;
+     uint32_t saved = 0, total = 0;
++    SaCpuTimes cpu;
++    SaSamples samples, slowSamples;
+   };
+ 
+   class D3D9SaHistory {
+     struct Bucket {
+       uint64_t start, present, worst, slow, frames;
+       D3D9SaCounters counters;
++      SaSamples first = {}, slowSamples = {};
+     };
+ 
+   public:
+     template<typename ReadCounters>
+-    bool record(uint64_t now, uint64_t present, ReadCounters read) {
++    bool record(uint64_t now, uint64_t present, ReadCounters read, SaSamples samples = {}) {
+       if (!m_last || now <= m_last || now - m_last > 2'000'000) {
+         m_first = 0;
+         m_count = 1;
+         m_last = now;
+-        m_history[0] = {now, 0, 0, 0, 0, read()};
++        m_history[0] = {now, 0, 0, 0, 0, read(), samples};
++        m_lastSamples = samples;
+         m_report = {};
+         return true;
+       }
+@@ -43,6 +50,9 @@ namespace dxvk {
+       current.present += present;
+       current.worst = std::max(current.worst, interval);
+       current.slow += interval > 100'000;
++      if (interval > 100'000)
++        current.slowSamples.add(samples.delta(m_lastSamples));
++      m_lastSamples = samples;
+       current.frames++;
+       if (now - current.start < 500'000)
+         return false;
+@@ -53,11 +63,14 @@ namespace dxvk {
+       auto& r = m_report;
+       r = {};
+       r.elapsed = now - oldest.start;
++      r.cpu = latest.cpu.delta(previous.cpu, r.elapsed);
++      r.samples = samples.delta(oldest.first);
+       for (uint32_t i = 0; i < m_count; ++i) {
+         const auto& b = m_history[(m_first + i) % Slots];
+         r.present += b.present;
+         r.worst = std::max(r.worst, b.worst);
+         r.slow += b.slow;
++        r.slowSamples.add(b.slowSamples);
+         r.frames += b.frames;
+       }
+       // Same queue-idle estimate as DXVK's gpuload. An idle interval
+@@ -73,7 +86,7 @@ namespace dxvk {
+         m_first = (m_first + 1) % Slots;
+         --m_count;
+       }
+-      m_history[(m_first + m_count) % Slots] = {now, 0, 0, 0, 0, latest};
++      m_history[(m_first + m_count) % Slots] = {now, 0, 0, 0, 0, latest, samples};
+       ++m_count;
+       return true;
+     }
+@@ -85,6 +98,7 @@ namespace dxvk {
+     std::array<Bucket, Slots> m_history = {};
+     uint32_t m_first = 0, m_count = 0;
+     uint64_t m_last = 0;
++    SaSamples m_lastSamples;
+     D3D9SaReport m_report;
+   };
+ 
+diff --git a/src/d3d9/d3d9_swapchain.cpp b/src/d3d9/d3d9_swapchain.cpp
+index d43e7f8..e1f6114 100644
+--- a/src/d3d9/d3d9_swapchain.cpp
++++ b/src/d3d9/d3d9_swapchain.cpp
+@@ -10,7 +10,7 @@ namespace dxvk {
+   // calls the inherited, empty HudItem::update.
+   class D3D9SaHud final : public hud::HudItem {
+   public:
+-    D3D9SaHud(const std::array<std::string, 4>* lines, bool* enabled)
++    D3D9SaHud(const SaLines* lines, bool* enabled)
+     : m_lines(lines) { *enabled = true; }
+ 
+     hud::HudPos render(hud::HudRenderer& renderer, hud::HudPos pos) override {
+@@ -25,7 +25,7 @@ namespace dxvk {
+     }
+ 
+   private:
+-    const std::array<std::string, 4>* m_lines;
++    const SaLines* m_lines;
+   };
+ 
+ 
+@@ -272,7 +272,7 @@ namespace dxvk {
+           HWND     hDestWindowOverride,
+     const RGNDATA* pDirtyRegion,
+           DWORD    dwFlags) {
+-    D3D9DeviceLock lock = m_parent->LockDevice();
++    D3D9DeviceLock lock = m_parent->LockDevice(SaPhase::Present);
+ 
+     uint32_t presentInterval = m_presentParams.PresentationInterval;
+ 
+@@ -1112,31 +1112,27 @@ namespace dxvk {
+     const auto now = dxvk::high_resolution_clock::now();
+     const auto timestamp = std::chrono::duration_cast<Us>(now.time_since_epoch()).count();
+     const auto present = std::chrono::duration_cast<Us>(now - start).count();
+-    if (!m_saHistory.record(timestamp, present, [this] {
++    auto& sampler = m_parent->m_saSampler;
++    if (sampler.bindCaller())
++      m_saHistory = {};
++
++    if (m_saHistory.record(timestamp, present, [this] {
+       const auto counters = m_device->getStatCounters();
++      SaCpuTimes times;
++#ifdef _WIN32
++      times.main = dxvk::ThreadFn::cpuTimeUs(::GetCurrentThread());
++      times.worker = m_parent->m_csThread.cpuTimeUs();
++#endif
+       return D3D9SaCounters {
+         counters.getCtr(DxvkStatCounter::GpuIdleTicks),
+         counters.getCtr(DxvkStatCounter::CsSyncTicks),
+         counters.getCtr(DxvkStatCounter::GpuSyncTicks),
+         counters.getCtr(DxvkStatCounter::CmdDrawCalls),
+         counters.getCtr(DxvkStatCounter::PipeCountGraphics),
+-        m_parent->m_saCache.saved(), m_parent->m_saCache.total()
++        m_parent->m_saCache.saved(), m_parent->m_saCache.total(), times
+       };
+-    }))
+-      return;
+-
+-    const auto& r = m_saHistory.report();
+-    if (!r.frames) {
+-      m_saLines = {};
+-      return;
+-    }
+-    const auto fps10 = (r.frames * 10'000'000 + r.elapsed / 2) / r.elapsed;
+-    const auto ms = [&r](uint64_t t) { return (t / r.frames + 500) / 1000; };
+-    m_saLines[0] = str::format((r.elapsed + 500'000) / 1'000'000, "s  ", fps10 / 10, ".",
+-      fps10 % 10, " fps  max ", (r.worst + 500) / 1000, "ms  >100 ", r.slow, "/", r.frames);
+-    m_saLines[1] = str::format("Present ", ms(r.present), "ms  CS ", ms(r.cs), "ms  GPU wait ", ms(r.gpu), "ms");
+-    m_saLines[2] = str::format("Queue ", (100 * r.busy) / r.elapsed, "%  Draws ", r.draws / r.frames, "  Pipes +", r.pipes);
+-    m_saLines[3] = str::format("Inverses saved ", r.saved / r.frames, "/", r.total / r.frames, " per frame");
++    }, sampler.probe.snapshot()))
++      m_saLines = saFormatReport(m_saHistory.report());
+   }
+ 
+ 
+diff --git a/src/d3d9/d3d9_swapchain.h b/src/d3d9/d3d9_swapchain.h
+index ccf3be1..35d929e 100644
+--- a/src/d3d9/d3d9_swapchain.h
++++ b/src/d3d9/d3d9_swapchain.h
+@@ -3,7 +3,7 @@
+ #include "d3d9_device_child.h"
+ #include "d3d9_device.h"
+ #include "d3d9_format.h"
+-#include "d3d9_sa_timing.h"
++#include "d3d9_sa_hud.h"
+ 
+ #include "../dxvk/hud/dxvk_hud.h"
+ 
+@@ -103,7 +103,7 @@ namespace dxvk {
+     Rc<vk::Presenter>         m_presenter;
+ 
+     D3D9SaHistory             m_saHistory;
+-    std::array<std::string, 4> m_saLines;
++    SaLines                   m_saLines;
+     bool                      m_saEnabled = false;
+     Rc<hud::Hud>              m_hud;
+ 
+diff --git a/src/dxvk/dxvk_cs.h b/src/dxvk/dxvk_cs.h
+index ab2733c..7d25bf9 100644
+--- a/src/dxvk/dxvk_cs.h
++++ b/src/dxvk/dxvk_cs.h
+@@ -420,6 +420,10 @@ namespace dxvk {
+       return m_chunksExecuted.load();
+     }
+ 
++#ifdef _WIN32
++    uint64_t cpuTimeUs() const { return m_thread.cpuTimeUs(); }
++#endif
++
+   private:
+     
+     Rc<DxvkDevice>              m_device;
+diff --git a/src/util/thread.h b/src/util/thread.h
+index bc58d22..0fe7a6a 100644
+--- a/src/util/thread.h
++++ b/src/util/thread.h
+@@ -1,6 +1,7 @@
+ #pragma once
+ 
+ #include <chrono>
++#include <cstdint>
+ #include <condition_variable>
+ #include <functional>
+ #include <mutex>
+@@ -73,6 +74,19 @@ namespace dxvk {
+       return m_handle != nullptr;
+     }
+ 
++    // SA 0.6. Read only the kernel + user CPU time on our own threads.
++    static uint64_t cpuTimeUs(HANDLE handle) {
++      FILETIME created = {}, exited = {}, kernel = {}, user = {};
++      if (!::GetThreadTimes(handle, &created, &exited, &kernel, &user))
++        return UINT64_MAX;
++      auto ticks = [](const FILETIME& ft) {
++        return (uint64_t(ft.dwHighDateTime) << 32) | ft.dwLowDateTime;
++      };
++      return (ticks(kernel) + ticks(user)) / 10u;
++    }
++
++    uint64_t cpuTimeUs() const { return cpuTimeUs(m_handle); }
++
+     void set_priority(ThreadPriority priority) {
+       ::SetThreadPriority(m_handle, int32_t(priority));
+     }
+@@ -128,6 +142,8 @@ namespace dxvk {
+           && m_thread->joinable();
+     }
+ 
++    uint64_t cpuTimeUs() const { return joinable() ? m_thread->cpuTimeUs() : UINT64_MAX; }
++
+     void set_priority(ThreadPriority priority) {
+       m_thread->set_priority(priority);
+     }
+diff --git a/version.h.in b/version.h.in
+index a46f428..767699b 100644
+--- a/version.h.in
++++ b/version.h.in
+@@ -1,3 +1,3 @@
+ #pragma once
+ 
+-#define DXVK_VERSION "1.10.3-SA-0.5-cache"
++#define DXVK_VERSION "1.10.3-SA-0.6-cpu"

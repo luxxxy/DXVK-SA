@@ -5,6 +5,7 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-22.04
+    timeout-minutes: 18
     steps:
       - uses: actions/checkout@v4
         with:
@@ -15,16 +16,25 @@ jobs:
           test "$(git -C source rev-parse HEAD)" = e4fd5e9e8d335e8a2c0814829207cbd421f7e40e
           git -C source apply --check ../patches/sa-0.5.patch
           git -C source apply ../patches/sa-0.5.patch
-      - name: Test transform cache and timing windows
+          git -C source apply --check ../patches/sa-0.6.patch
+          git -C source apply ../patches/sa-0.6.patch
+      - name: Test transform cache, CPU profiling and timing windows
         run: |
           g++ -std=c++17 -O3 -msse3 -include cstdint -Isource/src tests/sa.cpp source/src/util/util_matrix.cpp -o test-sa
           ./test-sa
+          g++ -std=c++17 -O3 -Wall -Wextra -Werror -pthread -Isource/src tests/profile.cpp -o test-profile
+          ./test-profile
       - name: Install build tools
         run: |
           sudo apt-get update
           sudo apt-get install -y g++-mingw-w64-i686-posix binutils-mingw-w64-i686 meson ninja-build glslang-tools
           sudo update-alternatives --set i686-w64-mingw32-g++ /usr/bin/i686-w64-mingw32-g++-posix
           sudo update-alternatives --set i686-w64-mingw32-gcc /usr/bin/i686-w64-mingw32-gcc-posix
+      - name: Build 32-bit profiler tests
+        run: |
+          mkdir smoke
+          i686-w64-mingw32-g++ -std=c++17 -O2 -static -DNOMINMAX -D_WIN32_WINNT=0x0a00 -Isource/src tests/profile.cpp -o smoke/profile.exe
+          i686-w64-mingw32-g++ -std=c++17 -O2 -static tests/smoke.cpp -o smoke/smoke.exe -ld3d9
       - name: Compile and verify D3D9
         run: |
           cd source
@@ -36,15 +46,42 @@ jobs:
           grep -E ' Direct3DCreate9$' exports.txt
           grep -E ' Direct3DCreate9Ex$' exports.txt
           strings "$dll" > strings.txt
-          grep -F '1.10.3-SA-0.5-cache' strings.txt
-          grep -F 'Inverses saved' strings.txt
+          grep -F '1.10.3-SA-0.6-cpu' strings.txt
+          grep -F 'CPU/frame' strings.txt
+          grep -F 'GetThreadTimes' exports.txt
           mkdir ../package
           cp "$dll" LICENSE ../package/
           cp ../README.md ../package/
           cd ../package
           sha256sum d3d9.dll > SHA256SUMS.txt
+      - name: Set up 32-bit Wine and software Vulkan
+        run: |
+          sudo dpkg --add-architecture i386
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends wine wine32:i386 xvfb xauth imagemagick libvulkan1:i386 mesa-vulkan-drivers:i386 libx11-6:i386 libxext6:i386 libxrender1:i386 libxrandr2:i386 libxcursor1:i386 libxi6:i386 libxinerama1:i386 libfreetype6:i386 libfontconfig1:i386
+      - name: Exercise profiler and real d3d9.dll under Wine
+        timeout-minutes: 4
+        env:
+          WINEARCH: win32
+          WINEDEBUG: '-all'
+          WINEDLLOVERRIDES: 'd3d9=n;mscoree,mshtml='
+          DXVK_HUD: 'version,frametimes'
+          DXVK_LOG_PATH: '.'
+        run: |
+          export WINEPREFIX="$RUNNER_TEMP/sa-wine32"
+          export VK_ICD_FILENAMES="$(find /usr/share/vulkan/icd.d -name 'lvp*json' | grep -E 'i686|i386' | head -1)"
+          test -f "$VK_ICD_FILENAMES"
+          cp package/d3d9.dll smoke/
+          cd smoke
+          xvfb-run -a -s '-screen 0 800x600x24' bash ../tests/wine-smoke.sh || { cat smoke_d3d9.log || true; exit 1; }
       - uses: actions/upload-artifact@v4
         with:
-          name: dxvk-sa-0.5-cache-win32
+          name: wine-profiler-check
+          path: smoke/hud.png
+          retention-days: 7
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dxvk-sa-0.6-cpu-win32
           path: package/
           if-no-files-found: error
